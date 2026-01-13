@@ -1,0 +1,456 @@
+---
+title: "Untitled"
+output: html_document
+date: "2024-02-27"
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+Import function for SLU MVM Data files and RKT output function.
+```{r, include=FALSE}
+import_slu_mvm_data_excel <- function(filename, numeric_var = NA, bad_quality_na = TRUE, sheet = 2){ # function for importing excel files into R
+  #numeric var: the first column with measured numeric variables
+  replace_less_than_var <- function(values, bad_quality_na){ # function for replacing values at the detection limit with half values
+    values_parsed <- values %>% as.character() %>% parse_number(locale = locale(decimal_mark = ","))
+
+    which_intervals <- which(substring(values,1,1) == "[")
+    which_less_than <- which(substring(values,1,1) == "<")
+    if (length(which_less_than) > 0) {
+      values_less_than_half <- values[which_less_than] %>% gsub(",", ".", .) %>% gsub("<","",.) %>% as.numeric()
+      values_parsed[which_less_than] <- values_less_than_half/2}
+
+    if (bad_quality_na == TRUE) {values_parsed[which_intervals] <- NA}
+    else{
+      values_intervals <- values[which_intervals] %>%
+        gsub("\\[","", .) %>%
+        gsub("\\]","", .) %>%
+        gsub(",",".", .) %>%
+        as.numeric()
+      values_parsed[which_intervals] <- values_intervals}
+
+    return(values_parsed)
+  }
+
+  if (is.na(numeric_var) == T) {stop("Supply the column index of first measured numeric variable")}
+out <- suppressWarnings(read_excel(filename, sheet = sheet,guess_max = 50000))
+out <-
+  
+  mutate_at(out, c(numeric_var:ncol(out)),
+            replace_less_than_var,
+            bad_quality_na = bad_quality_na)
+out <-
+  mutate_at(out, c(1:(numeric_var - 1)),
+            (function(x) {
+                          x %>%
+                            as.character() %>%
+                            parse_guess(locale = locale(decimal_mark = ","))
+              })
+           )
+
+}
+
+rkt_out <- function(rkt){
+  tibble(p.value = ifelse(is.na(rkt$sl.corrected)==T, rkt$sl, rkt$sl.corrected), statistic = rkt$S, slope = rkt$B, tau=rkt$tau)
+}
+
+```
+
+
+Load packages and set configuration for GWmodel
+```{r, include=FALSE}
+library(mgcv)
+library(tidyverse)
+library(readxl)
+library(lubridate)
+library(janitor)
+library(GWmodel)
+library(knitr)
+library(rkt)
+library(compositions)
+#library(ape)
+library(ggpubr)
+library(factoextra)
+library(plsdepot)
+library(ggrepel)
+
+parallel.method <- "omp"
+parallel.arg <- 6
+max.iterations <- 10
+```
+
+## Prepare data
+
+Read data from the SLS, define year as the year of observation unless the month of observation is January, then the observation is counted for the year before. Variables are log-transformed (except Alk/Acid pH, vattentemperatur).
+```{r, include=FALSE}
+lakes <- import_slu_mvm_data_excel("Omdrev2024.xlsx", numeric_var = 29)%>%select(-c(`Siktdjup med kikare (m)`,`Siktdjup utan kikare (m)`))
+
+#OBS: Används inte just nu
+# lakesRMÖ <- import_slu_mvm_data_excel("RMÖOmdrev2024.xlsx", numeric_var = 29)%>%select(-c(`Slamhalt (mg/l)`,`SO4 (mg/l)`, `Syrgashalt (mg/l O2)`, `Syrgasmättnad (%)`, `Tot-N_ps (µg/l N)`, `Färgtal (mg Pt/l)`, `NO2-N (µg/l N)`,`NO3-N (µg/l N)`, `Tot-P_F (µg/l P)` ))%>%filter(Provtagningsmedium=="Sjö")
+
+regions<-read_excel("/home/claudia/home/my documents/Handledning/Giorgios/Copy of Omdrev 19-24 Regioner.xlsx", sheet="Omdrev 2019-2024 RegionsMD-MVM ")
+lakes%>%
+  full_join(regions)%>%mutate(year1=year(Provdatum), 
+               month=month(Provdatum),
+               year=case_when(month==1~year1-1,
+                               TRUE~year1)) %>%
+         filter(year!=2007,(`Stationskoordinat N/X`>6445896 | `Stationskoordinat E/Y`<686982.1))%>%
+        clean_names()%>%
+        mutate(
+          si_mg_l=case_when(si_mg_l<=0.5~0.25,
+                            TRUE~si_mg_l),
+          cl_mg_l=case_when(cl_mg_l<=0.25~0.125,
+                            TRUE~cl_mg_l), 
+          zn_mg_l=case_when(zn_mg_l<=0.5~0.25,
+                            TRUE~zn_mg_l),
+          v_mg_l=case_when(v_mg_l<=0.03~0.015,
+                           TRUE~v_mg_l),
+          pb_mg_l=case_when(pb_mg_l<=0.02~0.01,
+                            TRUE~pb_mg_l),
+          mn_mg_l=case_when(mn_mg_l<=0.5~0.25,
+                            TRUE~mn_mg_l),
+          ni_mg_l=case_when(ni_mg_l<=0.05~0.025,
+                            TRUE~ni_mg_l),
+          fe_mg_l=case_when(fe_mg_l<=10~5,
+                            TRUE~fe_mg_l),
+          f_mg_l=case_when(f_mg_l<=0.05~0.025,
+                           TRUE~f_mg_l),
+          cu_mg_l=case_when(cu_mg_l<0.04~0.02,
+                            TRUE~cu_mg_l),
+          cr_mg_l=case_when(cr_mg_l<=0.05~0.025,
+                            TRUE~cr_mg_l),
+          co_mg_l=case_when(co_mg_l<=0.01~0.005,
+                            TRUE~co_mg_l),
+          cd_mg_l=case_when(cd_mg_l<=0.006~0.003,
+                            TRUE~cd_mg_l),
+          as_mg_l=case_when(as_mg_l<=0.003~0.0015,
+                            TRUE~as_mg_l),
+          k_mg_l=case_when(k_mg_l<=0.04~0.02,
+                           TRUE~k_mg_l),
+          al_mg_l=case_when(al_mg_l<5~2.5,
+                            TRUE~al_mg_l),
+          nh4_n_mg_l_n=case_when(nh4_n_mg_l_n<=4~2,
+                               TRUE~nh4_n_mg_l_n),
+          no2_no3_n_mg_l_n=case_when(no2_no3_n_mg_l_n<=3~1.5,
+                                     TRUE~no2_no3_n_mg_l_n),
+          toc_mg_l_c=case_when(toc_mg_l_c<=0.05~0.025,
+                               TRUE~toc_mg_l_c),
+          totn=case_when(tot_n_t_nb_mg_l_n<=50~25,
+                               TRUE~tot_n_t_nb_mg_l_n),
+          totp=case_when(tot_p_mg_l_p<=1~0.5,
+                               TRUE~tot_p_mg_l_p),
+          absf=case_when(abs_f_420_5cm<=0.01~0.005,
+                               TRUE~abs_f_420_5cm),
+          so4_ic_mg_l_s=case_when(so4_ic_mg_l_s<=0.16~0.08,
+                                  TRUE~so4_ic_mg_l_s),
+          so4_ic_mg_l_so4=case_when(so4_ic_mg_l_so4<=0.48~0.24,
+                                    TRUE~so4_ic_mg_l_so4),
+          so4_mg_l_s=case_when(so4_mg_l_s<=0.2~0.1,
+                               TRUE~so4_mg_l_s),
+          DIN=nh4_n_mg_l_n+no2_no3_n_mg_l_n,
+           BC=ca_mg_l+mg_mg_l+na_mg_l+k_mg_l,
+          so4_komb=case_when(!is.na(so4_ic_mg_l_s)~so4_ic_mg_l_s/((32.06)/2), 
+                                  !is.na(so4_ic_mg_l_so4)~so4_ic_mg_l_so4/((32.06+4*16)/2),
+                                  TRUE~so4_mg_l_s/(32.06/2)))->lakes1a
+
+lakes1<-lakes1a%>%
+  select(-c(abs_f_254_5cm, abs_f_365_5cm, abs_f_436_m,abs_of_420_5cm, as_f_mg_l,cd_f_mg_l, co_f_mg_l,cr_f_mg_l, cu_f_mg_l, ni_f_mg_l, pb_f_mg_l,  so4_mg_l_s,so4_ic_mg_l_s, so4_ic_mg_l_so4, sr_mg_l, turb_fnu_fnu, u_mg_l,v_f_mg_l, zn_f_mg_l))%>%
+  mutate(across(c(ca_mg_l:v_mg_l,zn_mg_l, absf, so4_komb) , log10, .names="log_{col}"))%>%
+  select(-c(log_p_h))%>%
+  rename(log_so4=log_so4_komb)
+```
+
+Include only lakes that are part of the random selection of the SLS.
+```{r, include=FALSE}
+slump<-read_excel("Slumpade Omdrevssjöprover tom 2023.xlsx")%>%clean_names()%>%select(md_mvm_id)
+
+lakes1<-lakes1%>%filter(md_mvm_id %in% slump$md_mvm_id)
+```
+
+
+Set unique IDs for all lakes. If present the national station-ID is used, otherwise the MVM-ID.
+```{r, include=FALSE}
+#Identify which national stations ID are present
+lakes1 %>%
+  dplyr::select(stationskoordinat_e_y, stationskoordinat_n_x, nationellt_overvakningsstations_id) %>%
+  group_by(stationskoordinat_n_x, stationskoordinat_e_y) %>%
+  distinct() %>%
+  slice(1) %>%
+  filter(!is.na(nationellt_overvakningsstations_id)) %>%
+  rename(new_ovv=nationellt_overvakningsstations_id)->stations1
+
+#Join with original dataset to get the same ID for same coordinates
+lakes1%>%select(-nationellt_overvakningsstations_id) %>%
+  left_join(stations1)%>%
+  mutate(ID=new_ovv)->lakes_withID
+
+#Identify mvm-ID for remaining lakes 
+lakes_withID %>%
+  dplyr::select(md_mvm_id) %>%
+  group_by(md_mvm_id) %>%
+  distinct() %>%
+  slice(1) %>%
+  filter(!is.na(md_mvm_id)) %>%
+  mutate(new_ovv=md_mvm_id)->stations2
+
+#Join with dataset to fill ID for stations that do not have a national ID
+lakes_withID%>%
+  select(-new_ovv) %>%
+  left_join(stations2)%>%
+  mutate(ID=case_when(is.na(ID)~new_ovv,
+                      TRUE~ID))->lakes_a
+```
+
+Identify stations with only a single observations and remove them.
+
+Remove stations with only one observation after 2011, since station-wise centering and, thus, trend analysis is not possible for them. Remove two stations with outlying values for Ca and Mg.
+```{r, include=FALSE}
+lakes_a %>%
+  drop_na(p_h) %>%
+  group_by(ID, stationskoordinat_e_y, stationskoordinat_n_x) %>%
+  mutate(n=n()) %>%
+  filter(n<=1) %>%
+  arrange(ID)%>%
+  dplyr::select( stationskoordinat_e_y, stationskoordinat_n_x, overvakningsstation, ID)->only_single
+
+lakes2 <- lakes_a %>%
+  filter(!ID %in% only_single$ID) #%>%
+  #filter(!ID %in%c("00202556", "00223105"))
+
+```
+
+
+
+
+The station-wise mean-centered variable is computed for all analysed variables to remove site_specific variation. 
+```{r, include=FALSE}
+
+lakes2 %>% 
+
+  group_by(ID, stationskoordinat_e_y, stationskoordinat_n_x) %>%
+  summarize(mean_ph=mean(p_h, na.rm=TRUE),
+            mean_ca=mean(ca_mg_l,na.rm=TRUE),
+            mean_cl=mean(cl_mg_l, na.rm=TRUE),
+            mean_log_ca=mean(log_ca_mg_l, na.rm=TRUE),
+            mean_log_cl=mean(log_cl_mg_l, na.rm=TRUE))->lakes_mean
+
+lakes2 %>%
+
+  left_join(lakes_mean) %>%
+  mutate(pH_cent=p_h - mean_ph,year,
+         ca_cent=ca_mg_l-mean_ca,
+         cl_cent=cl_mg_l-mean_cl,
+         log_ca_cent=log_ca_mg_l-mean_log_ca,
+        log_cl_cent=log_cl_mg_l-mean_log_cl)->lakes3
+```
+
+
+
+```{r}
+lakes3%>%
+  #drop_na(pH_cent, log_ca_cent)%>%filter(landsdel_lan_hk=="SV"| landsdel_lan_hk=="ÖM")->lakes3_2013
+  drop_na(pH_cent, log_ca_cent)->lakes3_withoutNA
+```
+
+
+
+Purely geographical GWR 
+
+```{r}
+
+lakes.spdf <- SpatialPointsDataFrame(lakes3_withoutNA[, c("stationskoordinat_n_x", "stationskoordinat_e_y")], lakes3_withoutNA)
+
+#distances<-gw.dist(coordinates(lakes.spdf))
+
+#bw<-bw.multiscale(pH_cent ~ year+ca_change+ca_start,adaptive=TRUE,kernel="bisquare", dMats=list(distances), parallel.method="omp",data=lakes.spdf)
+
+start.time <- Sys.time()
+bw_SW_basic<-bw.gwr(pH_cent ~ year,adaptive=TRUE,kernel="bisquare", parallel.method=parallel.method,data=lakes.spdf)
+modelSW_pH_basic<-gwr.basic(pH_cent ~ year, adaptive=TRUE,  kernel="bisquare", bw=bw_SW_basic, parallel.method=parallel.method,   data=lakes.spdf)
+end.time <- Sys.time()
+time.taken <- end.time - start.time
+time.taken
+
+# hist(model_pH_pca$SDF$Local_R2)
+# summary(model_pH_pca$SDF$Local_R2)
+# summary(model_pH_pca$SDF$year)
+```
+
+Read coordinates that define the border of Sweden, including the largest lakes. 
+```{r}
+border <- read_excel("sverige_smooth_coordinates_SWEREF.xlsx")
+border1<-subset(border, namn=="sverige", select=c(East_SWERE, North_SWER))
+border_vänern<-subset(border, namn=="vänern", select=c(East_SWERE, North_SWER))
+border_vättern<-subset(border, namn=="vättern", select=c(East_SWERE, North_SWER))
+border_mälaren<-subset(border, namn=="mälaren", select=c(East_SWERE, North_SWER))
+
+```
+
+```{r}
+lakes3_withoutNA%>%cbind(modelSW_pH_basic$SDF$year)->lakes3_basic
+gwr.SW_basic<-lakes3_basic%>% arrange(abs(`modelSW_pH_basic$SDF$year`))%>%
+  ggplot(aes(x=stationskoordinat_e_y,y=stationskoordinat_n_x))+
+  geom_polygon(data = border1,aes(x = East_SWERE, y = North_SWER),fill = "gray",alpha = 0.25)+
+  geom_polygon(data = border_vänern,aes(x = East_SWERE, y = North_SWER),fill = "lightblue",alpha = 0.5)+
+  geom_polygon(data = border_vättern,aes(x = East_SWERE, y = North_SWER),fill = "lightblue",alpha = 0.5)+
+  geom_polygon(data = border_mälaren,aes(x = East_SWERE, y = North_SWER),fill = "lightblue",alpha = 0.5)+
+  geom_point(aes(colour=`modelSW_pH_basic$SDF$year`), size=1)+
+  geom_path(data = border1,aes(x = East_SWERE, y = North_SWER))+
+  geom_path(data = border_vänern,aes(x = East_SWERE, y = North_SWER))+
+  geom_path(data = border_vättern,aes(x = East_SWERE, y = North_SWER))+
+  geom_path(data = border_mälaren,aes(x = East_SWERE, y = North_SWER))+
+  coord_fixed()+
+ scale_colour_gradientn(colors=c("darkblue", "lightblue3", "darkolivegreen1", "yellow", "orange", "brown2", "darkred"),values=c(0, 40, 45,  50, 55, 60, 100)/100,
+                    na.value = "grey50", guide = "colourbar", limits=c(-0.1, 0.1))+
+  labs(color="Linear trend slope")+
+  theme_classic()+
+  theme(legend.position="bottom", axis.ticks=element_blank(), axis.text=element_blank())+
+  ylab("")+
+  xlab("")+
+  annotate("label", y = 6175659, x = 756973, label = paste("BW= ",bw_SW_basic)) 
+```
+
+Basic GWR with explanatory variable
+```{r}
+lakes.spdf <- SpatialPointsDataFrame(lakes3_withoutNA[, c("stationskoordinat_n_x", "stationskoordinat_e_y")], lakes3_withoutNA)
+
+#distances<-gw.dist(coordinates(lakes.spdf))
+
+#bw<-bw.multiscale(pH_cent ~ year+ca_change+ca_start,adaptive=TRUE,kernel="bisquare", dMats=list(distances), parallel.method="omp",data=lakes.spdf)
+
+start.time <- Sys.time()
+bw_SW_basic_ca<-bw.gwr(pH_cent ~ year+log_ca_cent,adaptive=TRUE,kernel="bisquare", parallel.method=parallel.method,data=lakes.spdf)
+modelSW_pH_basic_ca<-gwr.basic(pH_cent ~ year+log_ca_cent, adaptive=TRUE,  kernel="bisquare", bw=bw_SW_basic_ca, parallel.method=parallel.method,   data=lakes.spdf)
+end.time <- Sys.time()
+time.taken <- end.time - start.time
+time.taken
+
+# hist(model_pH_pca$SDF$Local_R2)
+# summary(model_pH_pca$SDF$Local_R2)
+# summary(model_pH_pca$SDF$year)
+```
+```{r}
+lakes3_withoutNA%>%cbind(modelSW_pH_basic_ca$SDF$year)->lakes3_basic_ca
+gwr.SW_basic_ca<-lakes3_basic_ca%>% arrange(abs(`modelSW_pH_basic_ca$SDF$year`))%>%
+  ggplot(aes(x=stationskoordinat_e_y,y=stationskoordinat_n_x))+
+  geom_polygon(data = border1,aes(x = East_SWERE, y = North_SWER),fill = "gray",alpha = 0.25)+
+  geom_polygon(data = border_vänern,aes(x = East_SWERE, y = North_SWER),fill = "lightblue",alpha = 0.5)+
+  geom_polygon(data = border_vättern,aes(x = East_SWERE, y = North_SWER),fill = "lightblue",alpha = 0.5)+
+  geom_polygon(data = border_mälaren,aes(x = East_SWERE, y = North_SWER),fill = "lightblue",alpha = 0.5)+
+  geom_point(aes(colour=`modelSW_pH_basic_ca$SDF$year`), size=1)+
+  geom_path(data = border1,aes(x = East_SWERE, y = North_SWER))+
+  geom_path(data = border_vänern,aes(x = East_SWERE, y = North_SWER))+
+  geom_path(data = border_vättern,aes(x = East_SWERE, y = North_SWER))+
+  geom_path(data = border_mälaren,aes(x = East_SWERE, y = North_SWER))+
+  coord_fixed()+
+ scale_colour_gradientn(colors=c("darkblue", "lightblue3", "darkolivegreen1", "yellow", "orange", "brown2", "darkred"),values=c(0, 40, 45,  50, 55, 60, 100)/100,
+                    na.value = "grey50", guide = "colourbar", limits=c(-0.1, 0.1))+
+  labs(color="Linear trend slope")+
+  theme_classic()+
+ theme(legend.position="bottom", axis.ticks=element_blank(), axis.text=element_blank())+
+  ylab("")+
+  xlab("")+
+  annotate("label", y = 6175659, x = 756973, label = paste("BW= ",bw_SW_basic_ca)) 
+```
+
+```{r}
+lakes3_withoutNA%>%cbind(modelSW_pH_basic_ca$SDF$log_ca_cent)->lakes3_basic_ca_coeff
+gwr.SW_basic_ca_coeff<-lakes3_basic_ca_coeff%>% arrange(abs(`modelSW_pH_basic_ca$SDF$log_ca_cent`))%>%
+  ggplot(aes(x=stationskoordinat_e_y,y=stationskoordinat_n_x))+
+  geom_polygon(data = border1,aes(x = East_SWERE, y = North_SWER),fill = "gray",alpha = 0.25)+
+  geom_polygon(data = border_vänern,aes(x = East_SWERE, y = North_SWER),fill = "lightblue",alpha = 0.5)+
+  geom_polygon(data = border_vättern,aes(x = East_SWERE, y = North_SWER),fill = "lightblue",alpha = 0.5)+
+  geom_polygon(data = border_mälaren,aes(x = East_SWERE, y = North_SWER),fill = "lightblue",alpha = 0.5)+
+  geom_point(aes(colour=`modelSW_pH_basic_ca$SDF$log_ca_cent`), size=1)+
+  geom_path(data = border1,aes(x = East_SWERE, y = North_SWER))+
+  geom_path(data = border_vänern,aes(x = East_SWERE, y = North_SWER))+
+  geom_path(data = border_vättern,aes(x = East_SWERE, y = North_SWER))+
+  geom_path(data = border_mälaren,aes(x = East_SWERE, y = North_SWER))+
+  coord_fixed()+
+ scale_colour_gradientn(colors=c("darkblue", "lightblue3", "darkolivegreen1", "yellow", "orange", "brown2", "darkred"),values=c(0, 40, 45,  50, 55, 60, 100)/100,
+                    na.value = "grey50", guide = "colourbar", limits=c(-3, 3))+
+  labs(color="Coefficient")+
+  theme_classic()+
+ theme(legend.position="bottom", axis.ticks=element_blank(), axis.text=element_blank())+
+  ylab("")+
+  xlab("")+
+  annotate("label", y = 6175659, x = 756973, label = paste("BW= ",bw_SW_basic_ca)) 
+```
+
+
+
+Multiscale GWR: 
+
+```{r}
+lakes.spdf <- SpatialPointsDataFrame(lakes3_withoutNA[, c("stationskoordinat_n_x", "stationskoordinat_e_y")], lakes3_withoutNA)
+
+distances<-gw.dist(coordinates(lakes.spdf))
+
+#bw<-bw.multiscale(pH_cent ~ year+ca_change+ca_start,adaptive=TRUE,kernel="bisquare", dMats=list(distances), parallel.method="omp",data=lakes.spdf)
+
+start.time <- Sys.time()
+modelSW_pH_multi_ca<-gwr.multiscale(pH_cent ~ year+log_ca_cent, bws0=c(100,100,100), bw.seled=FALSE, adaptive=TRUE,  kernel="bisquare", parallel.method=parallel.method,  max.iterations=max.iterations, data=lakes.spdf)
+end.time <- Sys.time()
+time.taken <- end.time - start.time
+time.taken
+
+# hist(model_pH_pca$SDF$Local_R2)
+# summary(model_pH_pca$SDF$Local_R2)
+# summary(model_pH_pca$SDF$year)
+```
+
+
+
+
+
+Trend adjusted
+```{r}
+lakes3_withoutNA%>%cbind(modelSW_pH_multi_ca$SDF$year)->lakes3_multi
+gwr.SW_multi_ca<-lakes3_multi%>% arrange(abs(`modelSW_pH_multi_ca$SDF$year`))%>%
+  ggplot(aes(x=stationskoordinat_e_y,y=stationskoordinat_n_x))+
+  geom_polygon(data = border1,aes(x = East_SWERE, y = North_SWER),fill = "gray",alpha = 0.25)+
+  geom_polygon(data = border_vänern,aes(x = East_SWERE, y = North_SWER),fill = "lightblue",alpha = 0.5)+
+  geom_polygon(data = border_vättern,aes(x = East_SWERE, y = North_SWER),fill = "lightblue",alpha = 0.5)+
+  geom_polygon(data = border_mälaren,aes(x = East_SWERE, y = North_SWER),fill = "lightblue",alpha = 0.5)+
+  geom_point(aes(colour=`modelSW_pH_multi_ca$SDF$year`), size=1)+
+  geom_path(data = border1,aes(x = East_SWERE, y = North_SWER))+
+  geom_path(data = border_vänern,aes(x = East_SWERE, y = North_SWER))+
+  geom_path(data = border_vättern,aes(x = East_SWERE, y = North_SWER))+
+  geom_path(data = border_mälaren,aes(x = East_SWERE, y = North_SWER))+
+  coord_fixed()+
+ scale_colour_gradientn(colors=c("darkblue", "lightblue3", "darkolivegreen1", "yellow", "orange", "brown2", "darkred"),values=c(0, 40, 45,  50, 55, 60, 100)/100,
+                    na.value = "grey50", guide = "colourbar", limits=c(-0.1, 0.1))+
+  labs(color="Linear trend slope")+
+  theme_classic()+
+   theme(legend.position="bottom", axis.ticks=element_blank(), axis.text=element_blank())+
+  ylab("")+
+  xlab("")+
+   annotate("label", y = 6175659, x = 756973, label = paste("BW= ",modelSW_pH_multi_ca$GW.arguments$bws[2])) 
+```
+
+```{r}
+lakes3_withoutNA%>%cbind(modelSW_pH_multi_ca$SDF$log_ca_cent)->lakes3_multi
+gwr.SW_multi_ca_coeff<-lakes3_multi%>% arrange(abs(`modelSW_pH_multi_ca$SDF$log_ca_cent`))%>%
+  ggplot(aes(x=stationskoordinat_e_y,y=stationskoordinat_n_x))+
+  geom_polygon(data = border1,aes(x = East_SWERE, y = North_SWER),fill = "gray",alpha = 0.25)+
+  geom_polygon(data = border_vänern,aes(x = East_SWERE, y = North_SWER),fill = "lightblue",alpha = 0.5)+
+  geom_polygon(data = border_vättern,aes(x = East_SWERE, y = North_SWER),fill = "lightblue",alpha = 0.5)+
+  geom_polygon(data = border_mälaren,aes(x = East_SWERE, y = North_SWER),fill = "lightblue",alpha = 0.5)+
+  geom_point(aes(colour=`modelSW_pH_multi_ca$SDF$log_ca_cent`), size=1)+
+  geom_path(data = border1,aes(x = East_SWERE, y = North_SWER))+
+  geom_path(data = border_vänern,aes(x = East_SWERE, y = North_SWER))+
+  geom_path(data = border_vättern,aes(x = East_SWERE, y = North_SWER))+
+  geom_path(data = border_mälaren,aes(x = East_SWERE, y = North_SWER))+
+  coord_fixed()+
+ scale_colour_gradientn(colors=c("darkblue", "lightblue3", "darkolivegreen1", "yellow", "orange", "brown2", "darkred"),values=c(0, 40, 45,  50, 55, 60, 100)/100,
+                    na.value = "grey50", guide = "colourbar", limits=c(-12.5, 12.5))+
+  labs(color="Coefficient")+
+  theme_classic()+
+theme(legend.position="bottom", axis.ticks=element_blank(), axis.text=element_blank())+
+  ylab("")+
+  xlab("")+
+annotate("label", y = 6175659, x = 756973, label = paste("BW= ",modelSW_pH_multi_ca$GW.arguments$bws[3])) 
+```
+
+

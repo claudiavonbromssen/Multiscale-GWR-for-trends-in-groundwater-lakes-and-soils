@@ -1,0 +1,310 @@
+---
+title: "Untitled"
+output: html_document
+---
+
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+#############################################################
+Geographically weighted regression models for the soil inventory program
+#############################################################
+
+
+
+Load needed libraries
+```{r}
+library(mgcv)
+library(tidyverse)
+library(readxl)
+library(lubridate)
+library(janitor)
+library(GWmodel)
+library(knitr)
+#library(ape)
+library(ggpubr)
+```
+
+Prepare data
+############
+
+Forest Soil Inventory data. H30 (prov i humus av mår eller torvtyp 0-30 cm frpn humusens överyta)
+```{r}
+soils <- read_excel("MIdata_2025-11-10.xlsx", na="NA")
+
+
+
+soils%>%mutate(year=Taxar, 
+               cstock=Cstock_O,
+               log_cstock=log(cstock))%>%  
+        clean_names()%>%drop_na(p_h_h2o)%>%
+  filter((nord_stord>6445896 | ost_stord<686982.1))%>%
+  mutate(ID=unik_yta)%>%
+  filter(jordprovtyp=="H30")->soil1
+```
+
+```{r}
+border <- read_excel("sverige_smooth_coordinates_SWEREF.xlsx")
+border1<-subset(border, namn=="sverige", select=c(East_SWERE, North_SWER))
+border_vänern<-subset(border, namn=="vänern", select=c(East_SWERE, North_SWER))
+border_vättern<-subset(border, namn=="vättern", select=c(East_SWERE, North_SWER))
+border_mälaren<-subset(border, namn=="mälaren", select=c(East_SWERE, North_SWER))
+
+```
+
+
+
+Identify stations with only a single observations and remove them.
+```{r}
+soil1%>%drop_na(p_h_h2o, ca_ac)%>%group_by(ID)%>%
+  mutate(n=n())%>%filter(n<=1)%>%arrange(ID)%>%
+  dplyr::select(ost_stord, nord_stord,  ID)->only_single
+
+soil1%>%filter(!ID %in% only_single$ID) ->soil2
+
+
+first_coord<-soil2%>%select(ID, ost_stord, nord_stord, taxar)%>%arrange(ID, taxar)%>%group_by(ID)%>%slice(1)%>%rename(ost1=ost_stord, nord1=nord_stord)
+
+
+```
+
+
+```{r}
+soil4<-soil2%>%drop_na(ca_ac)
+soil4$agoslag<-as.factor(soil4$agoslag)
+soil4$jordart_grop<-as.factor(soil4$jordart_grop)
+soil4$markfukt_grop<-as.factor(soil4$markfukt_grop)
+```
+
+Centrering
+
+```{r, include=FALSE}
+
+soil4 %>% 
+  group_by(ID) %>%
+  summarize(mean_ph=mean(p_h_h2o, na.rm=TRUE),
+            mean_ca=mean(log(ca_ac+1),na.rm=TRUE))->soil_mean
+
+soil4 %>%
+  left_join(soil_mean) %>%
+  mutate(pH_cent=p_h_h2o - mean_ph,year,
+         ca_cent=log(ca_ac+0.1)-mean_ca)->soil5
+```
+
+
+```{r}
+soil_withoutNA<-soil5%>%drop_na(pH_cent, ca_cent)
+```
+
+
+Basic utan förklarande variabler
+
+```{r}
+
+
+soil.spdf <- SpatialPointsDataFrame(soil_withoutNA[, c(7,8)], soil_withoutNA)
+ bw_soil_basic<-bw.gwr(pH_cent ~ year,adaptive=TRUE,kernel="bisquare", parallel.method="omp",data=soil.spdf)
+#distances<-gw.dist(coordinates(soil.spdf))
+
+modelM_pH_basic<-gwr.basic(pH_cent ~ year, adaptive=TRUE, bw=bw_soil_basic, kernel="bisquare", parallel.method="omp", data=soil.spdf)
+```
+
+
+```{r}
+gwr.Mark_pH_basic<-ggplot(soil_withoutNA, aes(x=ost_stord,y=nord_stord))+
+   geom_polygon(data = border1,aes(x = East_SWERE, y = North_SWER),fill = "gray",alpha = 0.25)+
+   geom_polygon(data = border_vänern,aes(x = East_SWERE, y = North_SWER),fill = "lightblue",alpha = 0.5)+
+   geom_polygon(data = border_vättern,aes(x = East_SWERE, y = North_SWER),fill = "lightblue",alpha = 0.5)+
+   geom_polygon(data = border_mälaren,aes(x = East_SWERE, y = North_SWER),fill = "lightblue",alpha = 0.5)+
+   geom_point(aes(colour=modelM_pH_basic$SDF$year))+
+   geom_path(data = border1,aes(x = East_SWERE, y = North_SWER))+
+   geom_path(data = border_vänern,aes(x = East_SWERE, y = North_SWER))+
+   geom_path(data = border_vättern,aes(x = East_SWERE, y = North_SWER))+
+   geom_path(data = border_mälaren,aes(x = East_SWERE, y = North_SWER))+
+  coord_fixed()+
+  scale_colour_gradientn(colors=c("darkblue", "lightblue3", "darkolivegreen1", "yellow", "orange", "brown2", "darkred"),values=c(0, 40, 45,  50, 55, 60, 100)/100,
+                    na.value = "grey50", guide = "colourbar", limits=c(-0.1, 0.1))+
+  labs(colour="Linear trend slope")+
+  theme_classic()+
+  theme(legend.position="bottom", axis.ticks=element_blank(), axis.text=element_blank())+
+  #theme(legend.position="bottom")+
+  ylab("")+
+  xlab("")+
+  annotate("label", y = 6175659, x = 756973, label = paste("BW= ",bw_soil_basic)) 
+
+```
+
+Basic med förklarande variabler
+
+```{r}
+
+
+
+soil.spdf <- SpatialPointsDataFrame(soil_withoutNA[, c(7,8)], soil_withoutNA)
+ bw_soil_ca<-bw.gwr(pH_cent ~ year+ca_cent,adaptive=TRUE,kernel="bisquare", parallel.method="omp",data=soil.spdf)
+#distances<-gw.dist(coordinates(soil.spdf))
+
+modelM_pH_basic_ca<-gwr.basic(pH_cent ~ year+ca_cent, adaptive=TRUE, bw=bw_soil_ca, kernel="bisquare", parallel.method="omp", data=soil.spdf)
+```
+
+
+```{r}
+gwr.Mark_pH_basic_ca<-ggplot(soil_withoutNA, aes(x=ost_stord,y=nord_stord))+
+   geom_polygon(data = border1,aes(x = East_SWERE, y = North_SWER),fill = "gray",alpha = 0.25)+
+   geom_polygon(data = border_vänern,aes(x = East_SWERE, y = North_SWER),fill = "lightblue",alpha = 0.5)+
+   geom_polygon(data = border_vättern,aes(x = East_SWERE, y = North_SWER),fill = "lightblue",alpha = 0.5)+
+   geom_polygon(data = border_mälaren,aes(x = East_SWERE, y = North_SWER),fill = "lightblue",alpha = 0.5)+
+   geom_point(aes(colour=modelM_pH_basic_ca$SDF$year))+
+   geom_path(data = border1,aes(x = East_SWERE, y = North_SWER))+
+   geom_path(data = border_vänern,aes(x = East_SWERE, y = North_SWER))+
+   geom_path(data = border_vättern,aes(x = East_SWERE, y = North_SWER))+
+   geom_path(data = border_mälaren,aes(x = East_SWERE, y = North_SWER))+
+  coord_fixed()+
+  scale_colour_gradientn(colors=c("darkblue", "lightblue3", "darkolivegreen1", "yellow", "orange", "brown2", "darkred"),values=c(0, 40, 45,  50, 55, 60, 100)/100,
+                    na.value = "grey50", guide = "colourbar", limits=c(-0.1, 0.1))+
+  labs(colour="Linear trend slope")+
+  theme_classic()+
+  theme(legend.position="bottom", axis.ticks=element_blank(), axis.text=element_blank())+
+  #theme(legend.position="bottom")+
+  ylab("")+
+  xlab("")+
+  annotate("label", y = 6175659, x = 756973, label = paste("BW= ",bw_soil_ca)) 
+
+```
+
+```{r}
+gwr.Mark_pH_basic_ca_coeff<-ggplot(soil_withoutNA, aes(x=ost_stord,y=nord_stord))+
+   geom_polygon(data = border1,aes(x = East_SWERE, y = North_SWER),fill = "gray",alpha = 0.25)+
+   geom_polygon(data = border_vänern,aes(x = East_SWERE, y = North_SWER),fill = "lightblue",alpha = 0.5)+
+   geom_polygon(data = border_vättern,aes(x = East_SWERE, y = North_SWER),fill = "lightblue",alpha = 0.5)+
+   geom_polygon(data = border_mälaren,aes(x = East_SWERE, y = North_SWER),fill = "lightblue",alpha = 0.5)+
+   geom_point(aes(colour=modelM_pH_basic_ca$SDF$ca_cent))+
+   geom_path(data = border1,aes(x = East_SWERE, y = North_SWER))+
+   geom_path(data = border_vänern,aes(x = East_SWERE, y = North_SWER))+
+   geom_path(data = border_vättern,aes(x = East_SWERE, y = North_SWER))+
+   geom_path(data = border_mälaren,aes(x = East_SWERE, y = North_SWER))+
+  coord_fixed()+
+  scale_colour_gradientn(colors=c("darkblue", "lightblue3", "darkolivegreen1", "yellow", "orange", "brown2", "darkred"),values=c(0, 40, 45,  50, 55, 60, 100)/100,
+                    na.value = "grey50", guide = "colourbar", limits=c(-3, 3))+
+  labs(colour="Linear trend slope")+
+  theme_classic()+
+  theme(legend.position="bottom", axis.ticks=element_blank(), axis.text=element_blank())+
+  #theme(legend.position="bottom")+
+  ylab("")+
+  xlab("")+
+  annotate("label", y = 6175659, x = 756973, label = paste("BW= ",bw_soil_ca)) 
+
+```
+
+Multiscale
+
+```{r}
+
+
+soil.spdf <- SpatialPointsDataFrame(soil_withoutNA[, c(7,8)], soil_withoutNA)
+# bw<-bw.gwr(cent_pH ~ taxar+jordart_grop+markfukt_grop,adaptive=TRUE,kernel="bisquare", parallel.method="omp",data=soil.spdf)
+distances<-gw.dist(coordinates(soil.spdf))
+
+modelM_pH_multi_ca<-gwr.multiscale(pH_cent ~ year+ca_cent, bws0=c(100,100,100),bw.seled=FALSE, adaptive=TRUE, 
+                                kernel="bisquare", parallel.method="omp", parallel.arg=6, max.iterations=10,  data=soil.spdf)
+
+
+
+
+```
+
+
+```{r}
+gwr.Mark_pH_multi_ca<-ggplot(soil_withoutNA, aes(x=ost_stord,y=nord_stord))+
+   geom_polygon(data = border1,aes(x = East_SWERE, y = North_SWER),fill = "gray",alpha = 0.25)+
+   geom_polygon(data = border_vänern,aes(x = East_SWERE, y = North_SWER),fill = "lightblue",alpha = 0.5)+
+   geom_polygon(data = border_vättern,aes(x = East_SWERE, y = North_SWER),fill = "lightblue",alpha = 0.5)+
+   geom_polygon(data = border_mälaren,aes(x = East_SWERE, y = North_SWER),fill = "lightblue",alpha = 0.5)+
+   geom_point(aes(colour=modelM_pH_multi_ca$SDF$year))+
+   geom_path(data = border1,aes(x = East_SWERE, y = North_SWER))+
+   geom_path(data = border_vänern,aes(x = East_SWERE, y = North_SWER))+
+   geom_path(data = border_vättern,aes(x = East_SWERE, y = North_SWER))+
+   geom_path(data = border_mälaren,aes(x = East_SWERE, y = North_SWER))+
+  coord_fixed()+
+  scale_colour_gradientn(colors=c("darkblue", "lightblue3", "darkolivegreen1", "yellow", "orange", "brown2", "darkred"),values=c(0, 40, 45,  50, 55, 60, 100)/100,
+                    na.value = "grey50", guide = "colourbar", limits=c(-0.1, 0.1))+
+  labs(colour="Linear trend slope")+
+  theme_classic()+
+  theme(legend.position="bottom", axis.ticks=element_blank(), axis.text=element_blank())+
+  #theme(legend.position="bottom")+
+  ylab("")+
+  xlab("")+
+   annotate("label", y = 6175659, x = 756973, label = paste("BW= ",modelM_pH_multi_ca$GW.arguments$bws[2])) 
+
+```
+
+```{r}
+gwr.Mark_pH_multi_ca_coeff<-ggplot(soil_withoutNA, aes(x=ost_stord,y=nord_stord))+
+   geom_polygon(data = border1,aes(x = East_SWERE, y = North_SWER),fill = "gray",alpha = 0.25)+
+   geom_polygon(data = border_vänern,aes(x = East_SWERE, y = North_SWER),fill = "lightblue",alpha = 0.5)+
+   geom_polygon(data = border_vättern,aes(x = East_SWERE, y = North_SWER),fill = "lightblue",alpha = 0.5)+
+   geom_polygon(data = border_mälaren,aes(x = East_SWERE, y = North_SWER),fill = "lightblue",alpha = 0.5)+
+   geom_point(aes(colour=modelM_pH_multi_ca$SDF$ca_cent))+
+   geom_path(data = border1,aes(x = East_SWERE, y = North_SWER))+
+   geom_path(data = border_vänern,aes(x = East_SWERE, y = North_SWER))+
+   geom_path(data = border_vättern,aes(x = East_SWERE, y = North_SWER))+
+   geom_path(data = border_mälaren,aes(x = East_SWERE, y = North_SWER))+
+  coord_fixed()+
+  scale_colour_gradientn(colors=c("darkblue", "lightblue3", "darkolivegreen1", "yellow", "orange", "brown2", "darkred"),values=c(0, 40, 45,  50, 55, 60, 100)/100,
+                    na.value = "grey50", guide = "colourbar", limits=c(-12.5, 12.5))+
+  labs(colour="Linear trend slope")+
+  theme_classic()+
+  theme(legend.position="bottom", axis.ticks=element_blank(), axis.text=element_blank())+
+  #theme(legend.position="bottom")+
+  ylab("")+
+  xlab("")+
+   annotate("label", y = 6175659, x = 756973, label = paste("BW= ",modelM_pH_multi_ca$GW.arguments$bws[3])) 
+
+```
+Figur for only trendmodel
+# ```{r}
+# pH_trends<-ggplot(soil5, aes(x=ost_stord,y=nord_stord))+
+#   geom_polygon(data = border1,aes(x = East_SWERE, y = North_SWER),fill = "gray",alpha = 0.25)+
+#   geom_polygon(data = border_vänern,aes(x = East_SWERE, y = North_SWER),fill = "lightblue",alpha = 0.5)+
+#   geom_polygon(data = border_vättern,aes(x = East_SWERE, y = North_SWER),fill = "lightblue",alpha = 0.5)+
+#   geom_polygon(data = border_mälaren,aes(x = East_SWERE, y = North_SWER),fill = "lightblue",alpha = 0.5)+
+#   geom_point(aes(colour=model_pH2$SDF$taxar))+
+#   geom_path(data = border1,aes(x = East_SWERE, y = North_SWER))+
+#   geom_path(data = border_vänern,aes(x = East_SWERE, y = North_SWER))+
+#   geom_path(data = border_vättern,aes(x = East_SWERE, y = North_SWER))+
+#   geom_path(data = border_mälaren,aes(x = East_SWERE, y = North_SWER))+
+#   coord_fixed()+
+#   scale_colour_gradient2(low ="darkblue",mid="white", high = "darkred", midpoint=0,   na.value = "grey50", guide = "colourbar")+
+#   labs(title="Linear trend slope")+
+#   theme_classic()+
+#   ylab("")+
+#   xlab("")
+# 
+# 
+# ```
+# 
+# 
+# Figur for  trendmodel and explanatory variables, same bandwith
+# ```{r}
+# pH_trends2<-ggplot(soil5, aes(x=ost_stord,y=nord_stord))+
+#   geom_polygon(data = border1,aes(x = East_SWERE, y = North_SWER),fill = "gray",alpha = 0.25)+
+#   geom_polygon(data = border_vänern,aes(x = East_SWERE, y = North_SWER),fill = "lightblue",alpha = 0.5)+
+#   geom_polygon(data = border_vättern,aes(x = East_SWERE, y = North_SWER),fill = "lightblue",alpha = 0.5)+
+#   geom_polygon(data = border_mälaren,aes(x = East_SWERE, y = North_SWER),fill = "lightblue",alpha = 0.5)+
+#   geom_point(aes(colour=model_pH2$SDF$taxar))+
+#   geom_path(data = border1,aes(x = East_SWERE, y = North_SWER))+
+#   geom_path(data = border_vänern,aes(x = East_SWERE, y = North_SWER))+
+#   geom_path(data = border_vättern,aes(x = East_SWERE, y = North_SWER))+
+#   geom_path(data = border_mälaren,aes(x = East_SWERE, y = North_SWER))+
+#   coord_fixed()+
+#   scale_colour_gradient2(low ="darkblue",mid="white", high = "darkred", midpoint=0,   na.value = "grey50", guide = "colourbar")+
+#   labs(title="Linear trend slope")+
+#   theme_classic()+
+#   ylab("")+
+#   xlab("")
+# 
+# 
+# ```
+

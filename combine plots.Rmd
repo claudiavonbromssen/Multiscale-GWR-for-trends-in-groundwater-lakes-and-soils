@@ -1,0 +1,155 @@
+---
+title: "Untitled"
+output: html_document
+date: "2025-11-03"
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+```{r}
+library(ggpubr)
+```
+
+
+```{r}
+gwr.grund_pH_basic<-gwr.grund_pH_basic+guides(col=guide_colorbar(barwidth=unit(9, "cm")))
+
+
+ggarrange(gwr.grund_pH_basic, gwr.SW_basic, gwr.Mark_pH_basic, ncol=3, common.legend = TRUE, legend="bottom", labels=c("Groundwater", "Lakes", "Soil"), label.x = c(0.1, 0.2, 0.2))
+```
+
+
+```{r}
+gwr.grund_basic_ca<-gwr.grund_basic_ca+guides(col=guide_colorbar(barwidth=unit(9, "cm")))
+ggarrange(gwr.grund_basic_ca, gwr.SW_basic_ca, gwr.Mark_pH_basic_ca, ncol=3, common.legend = TRUE, legend="bottom", labels=c("Groundwater", "Lakes", "Soil"), label.x = c(0.1, 0.2, 0.2))
+```
+
+
+```{r}
+gwr.grund_pH_multi_ca<-gwr.grund_pH_multi_ca+guides(col=guide_colorbar(barwidth=unit(9, "cm")))
+ggarrange(gwr.grund_pH_multi_ca, gwr.SW_multi_ca, gwr.Mark_pH_multi_ca, ncol=3, common.legend = TRUE, legend="bottom",labels=c("Groundwater", "Lakes", "Soil"), label.x = c(0.1, 0.2, 0.2))
+
+
+```
+
+
+
+```{r}
+gwr.grund_basic_ca_coeff<-gwr.grund_basic_ca_coeff+guides(col=guide_colorbar(barwidth=unit(9, "cm")))
+ggarrange(gwr.grund_basic_ca_coeff, gwr.SW_basic_ca_coeff, gwr.Mark_pH_basic_ca_coeff, ncol=3, common.legend = TRUE, legend="bottom", labels=c("Groundwater", "Lakes", "Soil"), label.x = c(0.1, 0.2, 0.2))
+
+```
+
+
+```{r}
+gwr.grund_ph_multi_ca_coeff<-gwr.grund_ph_multi_ca_coeff+guides(col=guide_colorbar(barwidth=unit(9, "cm")))
+ggarrange(gwr.grund_ph_multi_ca_coeff, gwr.SW_multi_ca_coeff, gwr.Mark_pH_multi_ca_coeff, ncol=3, common.legend = TRUE,legend="bottom",labels=c("Groundwater", "Lakes", "Soil"), label.x = c(0.1, 0.2, 0.2))
+
+```
+
+```{r}
+modelSW_pH_basic
+modelSW_pH_basic_ca
+modelSW_pH_multi_ca
+
+model_pH_basic
+model_pH_ca_basic
+model_grund_pH_multiscale
+
+modelM_pH_basic
+modelM_pH_basic_ca
+modelM_pH_multi_ca
+```
+```{r}
+summary(modelSW_pH_basic$SDF$Local_R2)
+summary(modelSW_pH_basic_ca$SDF$Local_R2)
+#summary(modelSW_pH_multi_ca$SDF$Local_R2)
+
+
+summary(model_pH_basic$SDF$Local_R2)
+summary(model_pH_ca_basic$SDF$Local_R2)
+model_grund_pH_multiscale
+
+summary(modelM_pH_basic$SDF$Local_R2)
+summary(modelM_pH_basic_ca$SDF$Local_R2)
+modelM_pH_multi_ca
+```
+
+```{r}
+lakes3_withoutNA%>%cbind(modelSW_pH_basic_ca$SDF$Local_R2)->lakes3_basic
+a<-lakes3_basic%>% arrange(abs(`modelSW_pH_basic_ca$SDF$Local_R2`))%>%
+  ggplot(aes(x=stationskoordinat_e_y,y=stationskoordinat_n_x))+
+  geom_polygon(data = border1,aes(x = East_SWERE, y = North_SWER),fill = "gray",alpha = 0.25)+
+  geom_polygon(data = border_vänern,aes(x = East_SWERE, y = North_SWER),fill = "lightblue",alpha = 0.5)+
+  geom_polygon(data = border_vättern,aes(x = East_SWERE, y = North_SWER),fill = "lightblue",alpha = 0.5)+
+  geom_polygon(data = border_mälaren,aes(x = East_SWERE, y = North_SWER),fill = "lightblue",alpha = 0.5)+
+  geom_point(aes(colour=`modelSW_pH_basic_ca$SDF$Local_R2`), size=1)+
+  geom_path(data = border1,aes(x = East_SWERE, y = North_SWER))+
+  geom_path(data = border_vänern,aes(x = East_SWERE, y = North_SWER))+
+  geom_path(data = border_vättern,aes(x = East_SWERE, y = North_SWER))+
+  geom_path(data = border_mälaren,aes(x = East_SWERE, y = North_SWER))+
+  coord_fixed()+
+ #scale_colour_gradientn(colors=c("darkblue", "lightblue3", "darkolivegreen1", "yellow", "orange", "brown2", "darkred"),values=c(0, 20, 40,  60, 80, 100)/100, na.value = "grey50", guide = "colourbar", limits=c(0, 100))+
+  scale_colour_gradient(low="lightyellow", high="darkgreen", limits=c(0,1))+
+  labs(color="Local R2")+
+  theme_classic()+
+  theme(legend.position="right", axis.ticks=element_blank(), axis.text=element_blank())+
+  ylab("")+
+  xlab("")
+  
+
+
+b<-ggplot(grund3_withoutNA, aes(x=e,y=n))+
+   geom_polygon(data = border1,aes(x = East_SWERE, y = North_SWER),fill = "gray",alpha = 0.25)+
+   geom_polygon(data = border_vänern,aes(x = East_SWERE, y = North_SWER),fill = "lightblue",alpha = 0.5)+
+   geom_polygon(data = border_vättern,aes(x = East_SWERE, y = North_SWER),fill = "lightblue",alpha = 0.5)+
+   geom_polygon(data = border_mälaren,aes(x = East_SWERE, y = North_SWER),fill = "lightblue",alpha = 0.5)+
+   geom_point(aes(colour=model_grund_basic_ca$SDF$Local_R2))+
+   geom_path(data = border1,aes(x = East_SWERE, y = North_SWER))+
+   geom_path(data = border_vänern,aes(x = East_SWERE, y = North_SWER))+
+   geom_path(data = border_vättern,aes(x = East_SWERE, y = North_SWER))+
+   geom_path(data = border_mälaren,aes(x = East_SWERE, y = North_SWER))+
+  coord_fixed()+
+  scale_colour_gradient(low="lightyellow", high="darkgreen", limits=c(0,1))+
+  labs(colour="Local R2")+
+  theme_classic()+
+  theme(legend.position="right", axis.ticks=element_blank(), axis.text=element_blank())+
+
+  ylab("")+
+  xlab("")
+   
+
+
+c<-ggplot(soil_withoutNA, aes(x=ost_stord,y=nord_stord))+
+   geom_polygon(data = border1,aes(x = East_SWERE, y = North_SWER),fill = "gray",alpha = 0.25)+
+   geom_polygon(data = border_vänern,aes(x = East_SWERE, y = North_SWER),fill = "lightblue",alpha = 0.5)+
+   geom_polygon(data = border_vättern,aes(x = East_SWERE, y = North_SWER),fill = "lightblue",alpha = 0.5)+
+   geom_polygon(data = border_mälaren,aes(x = East_SWERE, y = North_SWER),fill = "lightblue",alpha = 0.5)+
+   geom_point(aes(colour=modelM_pH_basic_ca$SDF$Local_R2))+
+   geom_path(data = border1,aes(x = East_SWERE, y = North_SWER))+
+   geom_path(data = border_vänern,aes(x = East_SWERE, y = North_SWER))+
+   geom_path(data = border_vättern,aes(x = East_SWERE, y = North_SWER))+
+   geom_path(data = border_mälaren,aes(x = East_SWERE, y = North_SWER))+
+  coord_fixed()+
+ scale_colour_gradient(low="lightyellow", high="darkgreen", limits=c(0,1))+
+  labs(colour="Local R2")+
+  
+  theme_classic()+
+  theme(legend.position="right", axis.ticks=element_blank(), axis.text=element_blank())+
+ 
+  ylab("")+
+  xlab("")
+
+
+b<-b+guides(col=guide_colorbar(barwidth=unit(9, "cm")))
+ggarrange(b,a,c, ncol=3, common.legend = TRUE,legend="bottom",labels=c("Groundwater", "Lakes", "Soil"), label.x = c(0.1, 0.2, 0.2))
+
+```
+```{r}
+gwr.grund_Ca_basic<-gwr.grund_Ca_basic+guides(col=guide_colorbar(barwidth=unit(9, "cm")))
+ggarrange(gwr.grund_Ca_basic, gwr.SW_Ca_basic, gwr.Mark_Ca_basic, ncol=3, common.legend = TRUE,legend="bottom")
+```
+
+

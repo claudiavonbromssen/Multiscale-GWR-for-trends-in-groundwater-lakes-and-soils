@@ -1,0 +1,409 @@
+---
+title: "Untitled"
+output: html_document
+date: "2023-11-16"
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+```{r}
+library(tidyverse)
+library(readxl)
+library(janitor)
+library(mgcv)
+library(lubridate)
+library(GWmodel)
+library(knitr)
+#library(ape)
+library(ggpubr)
+```
+```{r}
+data01<-read_excel("Data/data_grundvattenkvalite_omdrev_utvald.xlsx")
+
+
+```
+Duplicates i län 6 (4 likadana prover, oklart skillnad), ta bort
+Välj variabler som används även för sjöar
+```{r}
+data01%>%
+  filter(n>6445896 | e<686982.1)%>%
+  select(c(nationellt_provplatsid.y, param_kort, provtagningsdat,akvifer, matvardetal,lanskod, n, e, symbol ))%>%
+  group_by(nationellt_provplatsid.y, param_kort, provtagningsdat,akvifer, lanskod, n, e, symbol)%>%slice(1)%>%
+  pivot_wider(names_from="param_kort", values_from="matvardetal")%>%ungroup()->data_grund
+
+# stationer_aktiva<-read_excel("C:\\Users\\claudia\\Documents\\Forskning\\Grundvatten\\Data\\sgu_aktivatrendstationer2023.xlsx")
+data_grund%>%select(-c("AG", "B", "BA", "BE", "BI", "CE", "CS", "DY", "ER", "EU", "GD", "GE", "HO", "LA", "LI", "LU", "MO", "NB", "ND", "NO3NO2_N", "O2DI", "O2DP", "PR", "RB", "SB", "SC", "SE", "SM", "SN", "SR", "TB", "TH", "TI", "TL", "TM", "U", "W", "Y", "YB"))%>%select(-c(ZR:LUKT))%>%  clean_names()->grund1
+
+
+```
+
+```{r}
+
+grund1%>% 
+  group_by(nationellt_provplatsid_y)%>%
+  summarize(mean_toc=mean(log(toc), na.rm=TRUE),
+            mean_ca=mean(log(ca), na.rm=TRUE),
+            mean_ph=mean(ph, na.rm=TRUE),
+            sd_ph=sd(ph))->grund_sd
+
+grund1%>%
+  left_join(grund_sd)%>%
+  mutate(log_toc=log(toc), 
+         year=year(provtagningsdat),
+         month=month(provtagningsdat))%>%
+  #filter(month>7)%>%
+  #####################
+  mutate(cent_toc=log_toc-mean_toc, 
+         year,
+         cent_pH=ph-mean_ph,
+         cent_ca=log(ca)-mean_ca)%>%
+  
+  filter(!is.na(sd_ph))%>%drop_na(n, e, cent_ca, cent_pH)%>%
+  group_by(nationellt_provplatsid_y)%>%filter(n()>1)->grund3
+```
+
+
+```{r}
+border <- read_excel("sverige_smooth_coordinates_SWEREF.xlsx")
+border1<-subset(border, namn=="sverige", select=c(East_SWERE, North_SWER))
+border_vänern<-subset(border, namn=="vänern", select=c(East_SWERE, North_SWER))
+border_vättern<-subset(border, namn=="vättern", select=c(East_SWERE, North_SWER))
+border_mälaren<-subset(border, namn=="mälaren", select=c(East_SWERE, North_SWER))
+
+```
+
+
+```{r}
+grund3%>%drop_na(cent_pH,cent_ca)->grund3_withoutNA
+```
+
+
+
+
+###############
+Basic GWR utan förklarande variabel
+
+```{r}
+
+grund.spdf <- SpatialPointsDataFrame(grund3_withoutNA[, c("e","n")], grund3_withoutNA)
+
+bw_grund_basic<-bw.gwr(cent_pH ~ year,adaptive=TRUE,kernel="bisquare", parallel.method="omp",data=grund.spdf)
+model_grund_pH_basic<-gwr.basic(cent_pH ~ year, bw=bw_grund_basic, adaptive=TRUE,  kernel="bisquare", parallel.method="omp",data=grund.spdf)
+```
+
+
+
+
+```{r}
+gwr.grund_pH_basic<-ggplot(grund3_withoutNA, aes(x=e,y=n))+
+   geom_polygon(data = border1,aes(x = East_SWERE, y = North_SWER),fill = "gray",alpha = 0.25)+
+   geom_polygon(data = border_vänern,aes(x = East_SWERE, y = North_SWER),fill = "lightblue",alpha = 0.5)+
+   geom_polygon(data = border_vättern,aes(x = East_SWERE, y = North_SWER),fill = "lightblue",alpha = 0.5)+
+   geom_polygon(data = border_mälaren,aes(x = East_SWERE, y = North_SWER),fill = "lightblue",alpha = 0.5)+
+   geom_point(aes(colour=model_grund_pH_basic$SDF$year))+
+   geom_path(data = border1,aes(x = East_SWERE, y = North_SWER))+
+   geom_path(data = border_vänern,aes(x = East_SWERE, y = North_SWER))+
+   geom_path(data = border_vättern,aes(x = East_SWERE, y = North_SWER))+
+   geom_path(data = border_mälaren,aes(x = East_SWERE, y = North_SWER))+
+  coord_fixed()+
+  scale_colour_gradientn(colors=c("darkblue", "lightblue3", "darkolivegreen1", "yellow", "orange", "brown2", "darkred"),values=c(0, 40, 45,  50, 55, 60, 100)/100,
+                    na.value = "grey50", guide = "colourbar", limits=c(-0.1, 0.1))+
+  labs(colour="Linear trend slope")+
+  theme_classic()+
+  theme(legend.position="bottom", axis.ticks=element_blank(), axis.text=element_blank())+
+  #theme(legend.position="bottom")+
+  ylab("")+
+  xlab("")+
+  annotate("label", y = 6175659, x = 756973, label = paste("BW= ",bw_grund_basic)) 
+
+```
+
+
+
+############
+# Includera ca med
+
+
+
+```{r}
+grund.spdf <- SpatialPointsDataFrame(grund3_withoutNA[, c("e","n")], grund3_withoutNA)
+
+bw_grund_basic_ca<-bw.gwr(cent_pH ~ year+cent_ca,adaptive=TRUE,kernel="bisquare", parallel.method="omp",data=grund.spdf)
+model_grund_basic_ca<-gwr.basic(cent_pH ~ year+cent_ca, bw=bw_grund_basic_ca, adaptive=TRUE,  kernel="bisquare", parallel.method="omp",data=grund.spdf)
+```
+
+```{r}
+gwr.grund_basic_ca<-ggplot(grund3_withoutNA, aes(x=e,y=n))+
+   geom_polygon(data = border1,aes(x = East_SWERE, y = North_SWER),fill = "gray",alpha = 0.25)+
+   geom_polygon(data = border_vänern,aes(x = East_SWERE, y = North_SWER),fill = "lightblue",alpha = 0.5)+
+   geom_polygon(data = border_vättern,aes(x = East_SWERE, y = North_SWER),fill = "lightblue",alpha = 0.5)+
+   geom_polygon(data = border_mälaren,aes(x = East_SWERE, y = North_SWER),fill = "lightblue",alpha = 0.5)+
+   geom_point(aes(colour=model_grund_basic_ca$SDF$year))+
+   geom_path(data = border1,aes(x = East_SWERE, y = North_SWER))+
+   geom_path(data = border_vänern,aes(x = East_SWERE, y = North_SWER))+
+   geom_path(data = border_vättern,aes(x = East_SWERE, y = North_SWER))+
+   geom_path(data = border_mälaren,aes(x = East_SWERE, y = North_SWER))+
+  coord_fixed()+
+  scale_colour_gradientn(colors=c("darkblue", "lightblue3", "darkolivegreen1", "yellow", "orange", "brown2", "darkred"),values=c(0, 40, 45,  50, 55, 60, 100)/100,
+                    na.value = "grey50", guide = "colourbar", limits=c(-0.1, 0.1))+
+  labs(colour="Linear trend slope")+
+  theme_classic()+
+  theme(legend.position="bottom", axis.ticks=element_blank(), axis.text=element_blank())+
+  #theme(legend.position="bottom")+
+  ylab("")+
+  xlab("")+
+   annotate("label", y = 6175659, x = 756973, label = paste("BW= ",bw_grund_basic_ca)) 
+
+```
+
+```{r}
+gwr.grund_basic_ca_coeff<-ggplot(grund3_withoutNA, aes(x=e,y=n))+
+   geom_polygon(data = border1,aes(x = East_SWERE, y = North_SWER),fill = "gray",alpha = 0.25)+
+   geom_polygon(data = border_vänern,aes(x = East_SWERE, y = North_SWER),fill = "lightblue",alpha = 0.5)+
+   geom_polygon(data = border_vättern,aes(x = East_SWERE, y = North_SWER),fill = "lightblue",alpha = 0.5)+
+   geom_polygon(data = border_mälaren,aes(x = East_SWERE, y = North_SWER),fill = "lightblue",alpha = 0.5)+
+   geom_point(aes(colour=model_grund_basic_ca$SDF$cent_ca))+
+   geom_path(data = border1,aes(x = East_SWERE, y = North_SWER))+
+   geom_path(data = border_vänern,aes(x = East_SWERE, y = North_SWER))+
+   geom_path(data = border_vättern,aes(x = East_SWERE, y = North_SWER))+
+   geom_path(data = border_mälaren,aes(x = East_SWERE, y = North_SWER))+
+  coord_fixed()+
+  scale_colour_gradientn(colors=c("darkblue", "lightblue3", "darkolivegreen1", "yellow", "orange", "brown2", "darkred"),values=c(0, 40, 45,  50, 55, 60, 100)/100,
+                    na.value = "grey50", guide = "colourbar", limits=c(-3, 3))+
+  labs(colour="Regression coefficient")+
+  theme_classic()+
+  theme(legend.position="bottom", axis.ticks=element_blank(), axis.text=element_blank())+
+  #theme(legend.position="bottom")+
+  ylab("")+
+  xlab("")+
+  annotate("label", y = 6175659, x = 756973, label = paste("BW= ",bw_grund_basic_ca)) 
+
+```
+
+```{r}
+model_grund_pH_multiscale<-gwr.multiscale(cent_pH ~ year+cent_ca, bws0=c(100,100,100), bw.seled=FALSE, adaptive=TRUE,  kernel="bisquare", parallel.method="omp",data=grund.spdf)
+
+```
+
+```{r}
+gwr.grund_pH_multi_ca<-ggplot(grund3_withoutNA, aes(x=e,y=n))+
+   geom_polygon(data = border1,aes(x = East_SWERE, y = North_SWER),fill = "gray",alpha = 0.25)+
+   geom_polygon(data = border_vänern,aes(x = East_SWERE, y = North_SWER),fill = "lightblue",alpha = 0.5)+
+   geom_polygon(data = border_vättern,aes(x = East_SWERE, y = North_SWER),fill = "lightblue",alpha = 0.5)+
+   geom_polygon(data = border_mälaren,aes(x = East_SWERE, y = North_SWER),fill = "lightblue",alpha = 0.5)+
+   geom_point(aes(colour=model_grund_pH_multiscale$SDF$year))+
+   geom_path(data = border1,aes(x = East_SWERE, y = North_SWER))+
+   geom_path(data = border_vänern,aes(x = East_SWERE, y = North_SWER))+
+   geom_path(data = border_vättern,aes(x = East_SWERE, y = North_SWER))+
+   geom_path(data = border_mälaren,aes(x = East_SWERE, y = North_SWER))+
+  coord_fixed()+
+  scale_colour_gradientn(colors=c("darkblue", "lightblue3", "darkolivegreen1", "yellow", "orange", "brown2", "darkred"),values=c(0, 40, 45,  50, 55, 60, 100)/100,
+                    na.value = "grey50", guide = "colourbar", limits=c(-0.1, 0.1))+
+  labs(colour="Linear trend slope")+
+  theme_classic()+
+   theme(legend.position="bottom", axis.ticks=element_blank(), axis.text=element_blank())+
+  
+  ylab("")+
+  xlab("")+
+  annotate("label", y = 6175659, x = 756973, label = paste("BW= ",model_grund_pH_multiscale$GW.arguments$bw[2])) 
+
+```
+
+
+```{r}
+gwr.grund_ph_multi_ca_coeff<-ggplot(grund3_withoutNA, aes(x=e,y=n))+
+   geom_polygon(data = border1,aes(x = East_SWERE, y = North_SWER),fill = "gray",alpha = 0.25)+
+   geom_polygon(data = border_vänern,aes(x = East_SWERE, y = North_SWER),fill = "lightblue",alpha = 0.5)+
+   geom_polygon(data = border_vättern,aes(x = East_SWERE, y = North_SWER),fill = "lightblue",alpha = 0.5)+
+   geom_polygon(data = border_mälaren,aes(x = East_SWERE, y = North_SWER),fill = "lightblue",alpha = 0.5)+
+   geom_point(aes(colour=model_grund_pH_multiscale$SDF$cent_ca))+
+   geom_path(data = border1,aes(x = East_SWERE, y = North_SWER))+
+   geom_path(data = border_vänern,aes(x = East_SWERE, y = North_SWER))+
+   geom_path(data = border_vättern,aes(x = East_SWERE, y = North_SWER))+
+   geom_path(data = border_mälaren,aes(x = East_SWERE, y = North_SWER))+
+  coord_fixed()+
+  scale_colour_gradientn(colors=c("darkblue", "lightblue3", "darkolivegreen1", "yellow", "orange", "brown2", "darkred"),values=c(0, 40, 45,  50, 55, 60, 100)/100,
+                    na.value = "grey50", guide = "colourbar", limits=c(-12.5, 12.5))+
+  labs(colour="Coefficients")+
+  theme_classic()+
+   theme(legend.position="bottom", axis.ticks=element_blank(), axis.text=element_blank())+
+  ylab("")+
+  xlab("")+
+  annotate("label", y = 6175659, x = 756973, label = paste("BW= ",model_grund_pH_multiscale$GW.arguments$bw[3])) 
+```
+
+<!-- Setting minimum knn -->
+
+<!-- ```{r} -->
+
+
+
+<!-- model_pH_multiscale<-gwr.multiscale(cent_pH ~ year+cent_ca, bws0=c(100,100,100), nlower=50, bw.seled=FALSE, adaptive=TRUE,  kernel="bisquare", parallel.method="omp",data=grund.spdf) -->
+
+
+
+<!-- ``` -->
+
+<!-- ```{r} -->
+<!-- gwr.grund_pH_ca_GW<-ggplot(grund3_withoutNA, aes(x=e,y=n))+ -->
+<!--    geom_polygon(data = border1,aes(x = East_SWERE, y = North_SWER),fill = "gray",alpha = 0.25)+ -->
+<!--    geom_polygon(data = border_vänern,aes(x = East_SWERE, y = North_SWER),fill = "lightblue",alpha = 0.5)+ -->
+<!--    geom_polygon(data = border_vättern,aes(x = East_SWERE, y = North_SWER),fill = "lightblue",alpha = 0.5)+ -->
+<!--    geom_polygon(data = border_mälaren,aes(x = East_SWERE, y = North_SWER),fill = "lightblue",alpha = 0.5)+ -->
+<!--    geom_point(aes(colour=model_pH_multiscale$SDF$year))+ -->
+<!--    geom_path(data = border1,aes(x = East_SWERE, y = North_SWER))+ -->
+<!--    geom_path(data = border_vänern,aes(x = East_SWERE, y = North_SWER))+ -->
+<!--    geom_path(data = border_vättern,aes(x = East_SWERE, y = North_SWER))+ -->
+<!--    geom_path(data = border_mälaren,aes(x = East_SWERE, y = North_SWER))+ -->
+<!--   coord_fixed()+ -->
+<!--   scale_colour_gradientn(colors=c("darkblue", "lightblue3", "darkolivegreen1", "yellow", "orange", "brown2", "darkred"),values=c(0, 40, 45,  50, 55, 60, 100)/100, -->
+<!--                     na.value = "grey50", guide = "colourbar", limits=c(-0.1, 0.1))+ -->
+<!--   labs(colour="Linear trend slope")+ -->
+<!--   theme_classic()+ -->
+<!--   ylab("")+ -->
+<!--   xlab("")+ -->
+<!--   annotate("label", y = 6335659, x = 756973, label = paste("BW= ",model_pH_multiscale$GW.arguments$bw[2]))  -->
+
+<!-- ``` -->
+
+
+<!-- ```{r} -->
+<!-- gwr.grund_ph_ca_coeff<-ggplot(grund3_withoutNA, aes(x=e,y=n))+ -->
+<!--    geom_polygon(data = border1,aes(x = East_SWERE, y = North_SWER),fill = "gray",alpha = 0.25)+ -->
+<!--    geom_polygon(data = border_vänern,aes(x = East_SWERE, y = North_SWER),fill = "lightblue",alpha = 0.5)+ -->
+<!--    geom_polygon(data = border_vättern,aes(x = East_SWERE, y = North_SWER),fill = "lightblue",alpha = 0.5)+ -->
+<!--    geom_polygon(data = border_mälaren,aes(x = East_SWERE, y = North_SWER),fill = "lightblue",alpha = 0.5)+ -->
+<!--    geom_point(aes(colour=model_pH_multiscale$SDF$cent_ca))+ -->
+<!--    geom_path(data = border1,aes(x = East_SWERE, y = North_SWER))+ -->
+<!--    geom_path(data = border_vänern,aes(x = East_SWERE, y = North_SWER))+ -->
+<!--    geom_path(data = border_vättern,aes(x = East_SWERE, y = North_SWER))+ -->
+<!--    geom_path(data = border_mälaren,aes(x = East_SWERE, y = North_SWER))+ -->
+<!--   coord_fixed()+ -->
+<!--   scale_colour_gradientn(colors=c("darkblue", "lightblue3", "darkolivegreen1", "yellow", "orange", "brown2", "darkred"),values=c(0, 40, 45,  50, 55, 60, 100)/100, -->
+<!--                     na.value = "grey50", guide = "colourbar", limits=c(-6, 6))+ -->
+<!--   labs(colour="Coefficients")+ -->
+<!--   theme_classic()+ -->
+<!--   ylab("")+ -->
+<!--   xlab("")+ -->
+<!--   annotate("label", y = 6335659, x = 756973, label = paste("BW= ",model_pH_multiscale$GW.arguments$bw[3]))  -->
+<!-- ``` -->
+
+
+
+
+Fit PLS
+
+
+#############################
+#Gör om med change istället för nivåer
+#############################
+
+```{r, include=FALSE}
+grund3 %>%
+  mutate(across(c(al:zn) , log10, .names="log_{col}"))%>%
+  select(-c(log_ph, log_ph_falt))%>%
+  #filter(year>2011) %>%
+  group_by(nationellt_provplatsid_y) %>%
+  arrange(year)%>%
+  mutate(
+         Al_change=(last(log_al)-first(log_al))/(last(year)-first(year)),
+         As_change=(last(log_as)-first(log_as))/(last(year)-first(year)),
+         Ca_change=(last(log_ca)-first(log_ca))/(last(year)-first(year)),
+         Cd_change=(last(log_cd)-first(log_cd))/(last(year)-first(year)),
+         Cl_change=(last(log_cl_jon)-first(log_cl_jon))/(last(year)-first(year)),
+         Co_change=(last(log_co)-first(log_co))/(last(year)-first(year)),
+         Cr_change=(last(log_cr)-first(log_cr))/(last(year)-first(year)),
+         Cu_change=(last(log_cu)-first(log_cu))/(last(year)-first(year)),
+         F_change=(last(log_f)-first(log_f))/(last(year)-first(year)),
+         Fe_change=(last(log_fe)-first(log_fe))/(last(year)-first(year)),
+         K_change=(last(log_k)-first(log_k))/(last(year)-first(year)),
+         Conductivity_change=(last(log_kondl25)-first(log_kondl25))/(last(year)-first(year)),
+         Mg_change=(last(log_mg)-first(log_mg))/(last(year)-first(year)),
+         Mn_change=(last(log_mn)-first(log_mn))/(last(year)-first(year)),
+         Na_change=(last(log_na)-first(log_na))/(last(year)-first(year)),
+         NH4N_change=(last(log_nh4_n)-first(log_nh4_n))/(last(year)-first(year)),
+         NH4_change=(last(log_nh4)-first(log_nh4))/(last(year)-first(year)),
+         Ni_change=(last(log_ni)-first(log_ni))/(last(year)-first(year)),
+         NO3N_change=(last(log_no3_n)-first(log_no3_n))/(last(year)-first(year)),
+         NO3_change=(last(log_no3)-first(log_no3))/(last(year)-first(year)),
+         Pb_change=(last(log_pb)-first(log_pb))/(last(year)-first(year)),
+         PO4P_change=(last(log_po4_p)-first(log_po4_p))/(last(year)-first(year)),
+         PO4_change=(last(log_po4)-first(log_po4))/(last(year)-first(year)),
+         PTOT_change=(last(log_p_tot)-first(log_p_tot))/(last(year)-first(year)),
+         Si_change=(last(log_si)-first(log_si))/(last(year)-first(year)),
+         SO4_change=(last(log_so4)-first(log_so4))/(last(year)-first(year)),
+         SO4S_change=(last(log_so4_s)-first(log_so4_s))/(last(year)-first(year)),
+         TOC_change=(last(log_toc)-first(log_toc))/(last(year)-first(year)),
+         NTOT_change=(last(log_n_tot)-first(log_n_tot))/(last(year)-first(year)),
+         V_change=(last(log_v)-first(log_v))/(last(year)-first(year)),
+         Zn_change=(last(log_zn)-first(log_zn))/(last(year)-first(year)),
+         Alk_change=(last(log_alk)-first(log_alk))/(last(year)-first(year)),
+         #Absf_change=(last(log_absf)-first(log_absf))/(last(year)-first(year)),
+         pH_change=(last(ph)-first(ph))/(last(year)-first(year)))%>%
+         #SO4_change=(last(log_so4)-first(log_so4))/(last(year)-first(year)))%>%
+          group_by(nationellt_provplatsid_y) %>%
+  slice_tail(n=1) %>%
+  ungroup %>%
+  select(nationellt_provplatsid_y, ends_with("change"))%>%drop_na()->grund_change
+
+
+koordinates<-grund3 %>%
+  select(nationellt_provplatsid_y, n,e) %>%
+  unique()
+```
+```{r}
+library(plsdepot)
+library(ggrepel)
+# pls_pH = plsreg1(grund3[,c("aciditet", "al", "as", "ca", "cd", "cl_jon", "co", "cr", "cu", "f", "fe", "hg_tot", "k", "kondl25", "kond_falt", "mg", "mn", "na", "nh4", "nh4_n", "ni", "no3", "no3_n", "n_tot", "pb",  "po4", "po4_p", "p_tot", "si", "so4", "so4_s")], grund3[, "ph", drop = FALSE], comps = 12)
+
+pls_pH = plsreg1(grund_change[,c("Al_change", "As_change", "Ca_change", "Cd_change", "Cl_change", "Co_change", "Cr_change", "Cu_change", "F_change", "Fe_change", "K_change", "Conductivity_change", "Mg_change", "Mn_change", "Na_change", "NH4_change", "NH4_change", "Ni_change", "NO3_change", "NO3N_change", "NTOT_change", "Pb_change",  "PO4_change", "PO4P_change", "PTOT_change", "Si_change")], grund_change[, "pH_change", drop = FALSE], comps = 12)
+
+# pls_pH = plsreg1(grund_change[,c("Al_change", "As_change", "Ca_change", "Cd_change", "Cl_change", "Co_change", "Cr_change", "Cu_change", "F_change", "Fe_change", "K_change", "Conductivity_change", "Mg_change", "Mn_change", "Na_change", "NH4_change", "NH4_change", "Ni_change", "NO3_change", "NO3N_change", "NTOT_change", "Pb_change",  "PO4_change", "PO4P_change", "PTOT_change", "Si_change", "SO4_change", "SO4S_change")], grund_change[, "pH_change", drop = FALSE], comps = 12)
+```
+
+Table S.3. PLS loadings.
+```{r}
+pls_pH$x.loads
+
+df_pls<-round(as.data.frame(pls_pH$x.loads)[,1:4], digits=3)
+loadings <- data.frame(Variable = row.names(df_pls), df_pls)
+
+
+```
+
+
+```{r}
+source("/home/claudia/home/my documents/Forskning/Omdrev-drivers/Manuscript/Final_Feb2025/Code/plot.plsreg1 with ggplot_changed.R")
+rbPal <- colorRampPalette(c("#00AFBB", "#E7B800", "#FC4E07"))
+
+
+df<-cbind(pls_pH$R2Xy[1:26,1], pls_pH$R2Xy[1:26,2])
+
+max <- df[,2] #df is cumulative, extract the R2 for both components together
+
+
+plot_pls<-plot_plsreg1(pls_pH, comps = c(1, 2), where=c("t","t"), main="",
+             length=0.1, angle=30, lwd=0.8, col_xarrows = rbPal(50)[as.numeric(cut(max,breaks = 50))] ,
+     col_xlabels = rbPal(50)[as.numeric(cut(max,breaks = 50))], col_yarrows = "black",
+     col_ylabel="black")+
+  theme(axis.title = element_text(size=12), legend.key.size = unit(0.6, 'cm'))
+
+
+
+plot_colors<-ggplot(NULL, aes(x=1, y=seq(0,0.8,length.out=50), col=seq(0,0.8,length.out=50)))+
+         geom_point()+
+        scale_color_gradient2(low="#00AFBB", mid="#E7B800", high="#FC4E07", midpoint = 0.4)+
+        labs(color="contrib")+
+        theme(axis.title = element_text(size=16), legend.key.size = unit(0.8, 'cm'))
+
+library(cowplot)
+library(grid)
+legend<-get_legend(plot_colors)
+
+legend_plot<-as_ggplot(legend)
+
+ggarrange(plot_pls, legend_plot,NULL,  ncol=3, widths = c(4, 0.7, 1))
+
+```
